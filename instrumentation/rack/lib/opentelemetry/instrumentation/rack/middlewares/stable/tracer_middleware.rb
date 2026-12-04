@@ -64,6 +64,9 @@ module OpenTelemetry
                 end
               end
 
+              start_time = Util::HttpServerMetrics.now
+              status = nil
+              error_type = nil
               original_env = env.dup
               extracted_context = OpenTelemetry.propagation.extract(
                 env,
@@ -81,15 +84,20 @@ module OpenTelemetry
                   request_start_time = OpenTelemetry::Instrumentation::Rack::Util::QueueTime.get_request_start(env)
                   request_span.add_event('http.proxy.request.started', timestamp: request_start_time) unless request_start_time.nil?
                   OpenTelemetry::Instrumentation::Rack.with_span(request_span) do
-                    @app.call(env).tap do |status, headers, response|
-                      set_attributes_after_request(request_span, status, headers, response)
+                    @app.call(env).tap do |response_status, headers, response|
+                      status = response_status.to_i
+                      set_attributes_after_request(request_span, response_status, headers, response)
                       config[:response_propagators].each { |propagator| propagator.inject(headers) }
                     end
                   end
                 end
               end
+            rescue StandardError => e
+              error_type = e.class.name
+              raise
             ensure
               finish_span(frontend_context)
+              record_duration_metric(start_time, env, status, error_type)
             end
 
             private
@@ -113,6 +121,15 @@ module OpenTelemetry
                                        kind: :server)
 
               OpenTelemetry::Trace.context_with_span(span, parent_context: extracted_context)
+            end
+
+            def record_duration_metric(start_time, env, status, error_type)
+              histogram = Rack::Instrumentation.instance.http_server_request_duration_histogram
+              return unless histogram && start_time
+
+              histogram.record(Util::HttpServerMetrics.now - start_time, attributes: Util::HttpServerMetrics.attributes(env, status, error_type))
+            rescue StandardError => e
+              OpenTelemetry.handle_error(exception: e)
             end
 
             def finish_span(context)

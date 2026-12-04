@@ -621,4 +621,98 @@ describe 'OpenTelemetry::Instrumentation::Rack::Middlewares::Stable::EventHandle
       _(OpenTelemetry::Context.current).must_equal OpenTelemetry::Context::ROOT
     end
   end
+
+  describe 'http.server.request.duration' do
+    def make_request(path, method = 'GET')
+      custom_request(method, path, {}, headers.merge('SERVER_PROTOCOL' => 'HTTP/1.1'))
+    end
+
+    def duration_data_points
+      METRIC_EXPORTER.pull
+      METRIC_EXPORTER.metric_snapshots.find { |m| m.name == 'http.server.request.duration' }&.data_points || []
+    end
+
+    describe 'without metrics SDK installed' do
+      before { skip if defined?(OpenTelemetry::SDK::Metrics) }
+
+      it 'completes the request and records the span without recording metrics' do
+        make_request('/')
+
+        _(instrumentation.http_server_request_duration_histogram.enabled?).must_equal false
+        _(exporter.finished_spans.size).must_equal 1
+      end
+    end
+
+    describe 'with metrics SDK installed' do
+      before do
+        skip unless defined?(OpenTelemetry::SDK::Metrics)
+
+        METRIC_EXPORTER.pull
+        METRIC_EXPORTER.reset
+      end
+
+      it 'records a successful request' do
+        make_request('/')
+
+        METRIC_EXPORTER.pull
+        metric = METRIC_EXPORTER.metric_snapshots.find { |m| m.name == 'http.server.request.duration' }
+        _(metric.unit).must_equal 's'
+        _(metric.description).must_equal 'Duration of HTTP server requests.'
+        _(metric.instrument_kind).must_equal :histogram
+        _(metric.data_points.size).must_equal 1
+
+        data_point = metric.data_points.first
+        _(data_point.count).must_equal 1
+        _(data_point.sum).must_be :>=, 0
+        _(data_point.attributes).must_equal(
+          'http.request.method' => 'GET',
+          'url.scheme' => 'http',
+          'http.response.status_code' => 200,
+          'network.protocol.version' => '1.1'
+        )
+      end
+
+      describe 'with a 5xx response' do
+        let(:service) { ->(_env) { [503, { 'Content-Type' => 'text/plain' }, ['down']] } }
+
+        it 'records error.type as the status code' do
+          make_request('/')
+
+          attributes = duration_data_points.first.attributes
+          _(attributes['http.response.status_code']).must_equal 503
+          _(attributes['error.type']).must_equal '503'
+        end
+      end
+
+      describe 'with a raised exception' do
+        let(:service) { ->(_env) { raise 'boom' } }
+
+        it 'records error.type as the exception class without a status code' do
+          expect { make_request('/') }.must_raise RuntimeError
+
+          attributes = duration_data_points.first.attributes
+          _(attributes['error.type']).must_equal 'RuntimeError'
+          _(attributes.key?('http.response.status_code')).must_equal false
+        end
+      end
+
+      describe 'with an unknown http method' do
+        it 'records _OTHER' do
+          make_request('/', 'PURGE')
+
+          _(duration_data_points.first.attributes['http.request.method']).must_equal '_OTHER'
+        end
+      end
+
+      describe 'with an untraced endpoint' do
+        let(:untraced_endpoints) { ['/ping'] }
+
+        it 'does not record' do
+          make_request('/ping')
+
+          _(duration_data_points).must_be_empty
+        end
+      end
+    end
+  end
 end

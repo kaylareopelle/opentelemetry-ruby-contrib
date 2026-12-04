@@ -83,6 +83,27 @@ end
 
 Example usage can be seen in the [`./example/trace_demonstration.rb` file](https://github.com/open-telemetry/opentelemetry-ruby-contrib/blob/main/instrumentation/rack/example/trace_demonstration.rb)
 
+## Metrics
+
+This instrumentation can record the [`http.server.request.duration`](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/#metric-httpserverrequestduration) histogram.
+
+To record the metric, two things must be true:
+
+- Stable HTTP semantic conventions are in use (it is not recorded in `old` or `http/dup` modes).
+- A metrics SDK (such as `opentelemetry-metrics-sdk`) is installed and configured.
+
+Requests excluded by `untraced_endpoints` or `untraced_requests` are not measured. The duration is measured by both the `Rack::Events` handler and the `TracerMiddleware`.
+
+Semantic conventions recommends using the following bucket boundaries: `[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`. If your metrics SDK does not apply advisory parameters, configure a view with these boundaries.
+
+| Attribute                   | Notes                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| `http.request.method`       | `_OTHER` for unknown methods                                                            |
+| `url.scheme`                |                                                                                         |
+| `http.response.status_code` | When a response is produced                                                             |
+| `network.protocol.version`  | When `SERVER_PROTOCOL` is available                                                     |
+| `error.type`                | The status code as a string for 5xx responses, or the class name of a raised error      |
+
 ## How can I get involved?
 
 The `opentelemetry-instrumentation-rack` gem source is [on github][repo-github], along with related gems.

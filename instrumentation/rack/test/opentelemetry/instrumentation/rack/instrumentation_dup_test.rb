@@ -16,12 +16,17 @@ describe OpenTelemetry::Instrumentation::Rack::Instrumentation do
 
     # simulate a fresh install:
     instrumentation.instance_variable_set(:@installed, false)
+    instrumentation.instance_variable_set(:@http_server_request_duration_histogram, nil)
     instrumentation.config.clear
   end
 
   describe 'given default config options' do
     before do
       instrumentation.install(config)
+    end
+
+    it 'does not create http.server.request.duration' do
+      _(instrumentation.http_server_request_duration_histogram).must_be_nil
     end
 
     it 'is installed with default settings' do

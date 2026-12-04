@@ -24,6 +24,10 @@ describe OpenTelemetry::Instrumentation::Rack::Instrumentation do
       instrumentation.install(config)
     end
 
+    it 'creates http.server.request.duration' do
+      _(instrumentation.http_server_request_duration_histogram).wont_be_nil
+    end
+
     it 'is installed with default settings' do
       _(instrumentation).must_be :installed?
       _(instrumentation.config[:allowed_request_headers]).must_be_empty

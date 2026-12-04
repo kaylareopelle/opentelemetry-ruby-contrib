@@ -15,6 +15,7 @@ module OpenTelemetry
         install do |_config|
           patch_type = determine_semconv
           send(:"require_dependencies_#{patch_type}")
+          @http_server_request_duration_histogram ||= build_http_server_request_duration_histogram if patch_type == 'stable'
         end
 
         present do
@@ -31,6 +32,14 @@ module OpenTelemetry
         option :response_propagators,     default: [],    validate: :array
         # This option is only valid for applications using Rack 2.0 or greater
         option :use_rack_events,          default: true, validate: :boolean
+
+        # Bucket boundaries recommended by the stable HTTP semantic conventions
+        SERVER_REQUEST_DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10].freeze
+
+        # The `http.server.request.duration` histogram, only created when
+        # the stable HTTP semantic conventions are in use.
+        # @api private
+        attr_reader :http_server_request_duration_histogram
 
         def middleware_args
           patch_type = determine_semconv
@@ -70,6 +79,15 @@ module OpenTelemetry
         end
 
         private
+
+        def build_http_server_request_duration_histogram
+          meter.create_histogram(
+            'http.server.request.duration',
+            unit: 's',
+            description: 'Duration of HTTP server requests.',
+            advisory: { explicit_bucket_boundaries: SERVER_REQUEST_DURATION_BUCKETS }
+          )
+        end
 
         def determine_semconv
           stability_opt_in = ENV.fetch('OTEL_SEMCONV_STABILITY_OPT_IN', '')

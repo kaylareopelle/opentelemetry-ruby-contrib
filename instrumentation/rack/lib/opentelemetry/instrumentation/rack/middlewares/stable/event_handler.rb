@@ -53,17 +53,19 @@ module OpenTelemetry
             # @param [Rack::Response] This is nil in practice
             # @return [void]
             def on_start(request, _)
-              parent_context = if untraced_request?(request.env)
-                                 extract_remote_context(request, OpenTelemetry::Common::Utilities.untraced)
-                               else
-                                 extract_remote_context(request)
-                               end
+              if untraced_request?(request.env)
+                start_time = nil
+                parent_context = extract_remote_context(request, OpenTelemetry::Common::Utilities.untraced)
+              else
+                start_time = Util::HttpServerMetrics.now
+                parent_context = extract_remote_context(request)
+              end
 
               span = create_span(parent_context, request)
               span_ctx = OpenTelemetry::Trace.context_with_span(span, parent_context: parent_context)
               rack_ctx = OpenTelemetry::Instrumentation::Rack.context_with_span(span, parent_context: span_ctx)
               token = OpenTelemetry::Context.attach(rack_ctx)
-              (request.env[OTEL_CONTEXT_INFO] ||= {})[request] = [Fiber.current, token, span]
+              (request.env[OTEL_CONTEXT_INFO] ||= {})[request] = [Fiber.current, token, span, start_time, nil]
             rescue StandardError => e
               OpenTelemetry.handle_error(exception: e)
             end
@@ -93,6 +95,9 @@ module OpenTelemetry
             # @param [Rack::Response] The current HTTP response
             # @param [Exception] An unexpected error raised by the application
             def on_error(request, _, error)
+              request_context = request.env[OTEL_CONTEXT_INFO]&.[](request)
+              request_context[4] = error.class.name if request_context
+
               span = OpenTelemetry::Instrumentation::Rack.current_span
               return unless span.recording?
 
@@ -111,7 +116,8 @@ module OpenTelemetry
               request_context = context_for_request(request)
               return unless request_context
 
-              _, _, span = request_context
+              _, _, span, start_time, error_type = request_context
+              record_duration_metric(start_time, request.env, response, error_type)
               return unless span.recording?
 
               add_response_attributes(span, response) if response
@@ -209,10 +215,20 @@ module OpenTelemetry
               contexts.delete(request)
             end
 
+            def record_duration_metric(start_time, env, response, error_type)
+              histogram = OpenTelemetry::Instrumentation::Rack::Instrumentation.instance.http_server_request_duration_histogram
+              return unless histogram && start_time
+
+              attributes = Util::HttpServerMetrics.attributes(env, response&.status&.to_i, error_type)
+              histogram.record(Util::HttpServerMetrics.now - start_time, attributes: attributes)
+            rescue StandardError => e
+              OpenTelemetry.handle_error(exception: e)
+            end
+
             def detach_context(request_context)
               return unless request_context
 
-              original_fiber, token, span = request_context
+              original_fiber, token, span, = request_context
               span.finish
 
               if Fiber.current.equal?(original_fiber)
